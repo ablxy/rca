@@ -11,7 +11,7 @@ from main.prompt import system, user
 parent_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
 sys.path.insert(0, parent_dir)
 
-from scripts.utils import get_chat_completion
+from rca.api_router import get_chat_completion
 
 random.seed(42)
 

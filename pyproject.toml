@@ -1,0 +1,23 @@
+[project]
+name = "openrca"
+version = "0.1.0"
+description = "A benchmark for root cause analysis with large language models"
+readme = "README.md"
+requires-python = ">=3.10,<3.12"
+dependencies = [
+    "anthropic==0.39.0",
+    "httpx[socks]==0.25.2",
+    "ipython==8.17.2",
+    "loguru==0.7.2",
+    "nbformat==5.10.4",
+    "numpy==1.24.4",
+    "openai==1.54.3",
+    "pandas==1.5.3",
+    "protobuf==5.29.6",
+    "pytz==2022.7",
+    "PyYAML==6.0.2",
+    "tiktoken==0.7.0",
+]
+
+[tool.uv]
+package = false

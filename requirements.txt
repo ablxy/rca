@@ -1,8 +1,9 @@
 anthropic==0.39.0
-httpx==0.25.2
+httpx[socks]==0.25.2
 ipython==8.17.2
 loguru==0.7.2
 nbformat==5.10.4
+numpy==1.24.4
 openai==1.54.3
 pandas==1.5.3
 protobuf==5.29.6

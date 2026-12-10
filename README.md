@@ -22,18 +22,16 @@ We also introduce RCA-agent as a baseline for OpenRCA. By using Python for data 
 
 ### 🛠️ Installation
 
-OpenRCA requires **Python >= 3.10**. It can be installed by running the following command:
+OpenRCA supports **Python 3.10 and 3.11** and uses `uv` to manage its environment. Install `uv` first, then run:
 ```bash
-# [optional to create conda environment]
-# conda create -n openrca python=3.10
-# conda activate openrca
-
 # clone the repository
 git clone https://github.com/microsoft/OpenRCA.git
 cd OpenRCA
-# install the requirements
-pip install -r requirements.txt
+# create .venv and install the locked dependencies
+uv sync --locked
 ```
+
+The default Python version is pinned in `.python-version`. `uv` downloads Python 3.11 if needed; no manual environment activation is required. Run all commands below from the repository root. Dependencies are declared in `pyproject.toml` and locked in `uv.lock`; after changing dependencies, run `uv lock` and `uv sync`. The NumPy 1.x pin keeps pandas 1.5.3 compatible with its binary dependencies.
 
 The telemetry data can be download from [Google Drive](https://drive.google.com/drive/folders/1wGiEnu4OkWrjPxfx5ZTROnU37-5UDoPM?usp=drive_link). Once you have download the telemetry dataset, please put them into the path `dataset/` (which is empty now).
 
@@ -60,7 +58,7 @@ where the `{SYSTEM}` can be `Telecom`, `Bank`, or `Market`, and the `{DATE}` for
 Using following command to evaluate:
 
 ```bash
-python -m main.evaluate \
+uv run python -m main.evaluate \
     -p [prediction csv files to evaluate] \
     -q [groundtruth csv files to evaluate] \
     -r [report csv file to save]
@@ -83,7 +81,7 @@ Note that the prediction CSV file must include at least a "prediction" field for
 For example, to evaluate the archived predictions of RCA-agent (Claude ver.), you can use the following command:
 
 ```bash
-python -m main.evaluate \
+uv run python -m main.evaluate \
     -p \
         rca/archive/agent-Bank.csv \
         rca/archive/agent-Market-cloudbed-1.csv \
@@ -100,13 +98,26 @@ python -m main.evaluate \
 
 ### 🚩 Reproduction
 
-To reproduce results in the paper, please first setup your API configurations before running OpenRCA's baselines. Taking OpenAI as an example, you can configure `rca/api_config.yaml` file as follows:
+Before running a baseline, copy the API configuration template:
 
-```yaml
-SOURCE:   "OpenAI"
-MODEL:    "gpt-4o-2024-05-13"
-API_KEY:  "sk-xxxxxxxxxxxxxx"
+```bash
+cp config.example.json config.json
 ```
+
+Edit `config.json` with your model name, API key, and OpenAI-compatible endpoint:
+
+```json
+{
+  "gemini3pro": {
+    "model": "your-model-name",
+    "api_key": "your-api-key",
+    "base_url": "https://api.openai.com/v1",
+    "temperature": 0.0
+  }
+}
+```
+
+`gemini3pro` is the configuration key currently read by the router; the actual model is set by `model`. `config.json` is ignored by Git. Set `API_CONFIG_PATH` to use another configuration file (relative paths resolve from the repository root). Query generation also uses this configuration.
 
 Then, run the following commands for result reproduction:
 
@@ -149,9 +160,9 @@ execution results as untrusted model inputs even with execution isolation.
 Security regression tests (no API credentials or model calls required):
 
 ```bash
-python -m unittest discover -s tests -v
+uv run python -m unittest discover -s tests -v
 # Requires the running Docker Engine and the image built above:
-OPENRCA_SANDBOX_INTEGRATION=1 python -m unittest discover -s tests -v
+OPENRCA_SANDBOX_INTEGRATION=1 uv run python -m unittest discover -s tests -v
 ```
 
 The opt-in integration tests verify pandas analysis and persistent state, host
@@ -159,22 +170,22 @@ secret isolation, read-only data, blocked network access, timeout cleanup, and
 oversized output. Without the opt-in flag they are explicitly skipped.
 
 ```bash
-python -m rca.{TESTS} --dataset {DATASET_NAME}
-# Optional tests: run_agent_standard, run_baseline_balanced, run_baseline_oracle
+uv run python -m rca.{TESTS} --dataset {DATASET_NAME}
+# Optional tests: run_agent_standard, run_sampling_balanced, run_sampling_oracle
 # Optional datasets: Telecom, Bank, Market/cloudbed-1, Market/cloudbed-2
 ```
 
 For example, if you want to evaluate RCA-agent on Bank dataset, you should use the following command:
 
 ```bash
-python -m rca.run_agent_standard --dataset Bank
+uv run python -m rca.run_agent_standard --dataset Bank
 ```
 
 Note that the telemetry of two Market cloudbed service group are collected separately. For example, if you want to evaluate RCA-agent on the whole Market dataset, you should use the following command:
 
 ```bash
-python -m rca.run_agent_standard --dataset Market/cloudbed-1
-python -m rca.run_agent_standard --dataset Market/cloudbed-2
+uv run python -m rca.run_agent_standard --dataset Market/cloudbed-1
+uv run python -m rca.run_agent_standard --dataset Market/cloudbed-2
 ```
 
 The generated results and monitor files can be found in a new `test` directory created after running any test script.
@@ -184,7 +195,7 @@ The generated results and monitor files can be found in a new `test` directory c
 You can generate new task for OpenRCA telemetry or your own privacy telemetry by modifying `main/task_specification.json` and run the following command:
 
 ```bash
-python -m main.generate \
+uv run python -m main.generate \
     -s [your specification config file] \
     -r [record file to generate query] \
     -q [query file to save] \
@@ -196,7 +207,7 @@ Note that the record schema should be consistent with the `record.csv` of OpenRC
 You can also re-generate random queries of OpenRCA with the following command:
 
 ```bash
-python -m main.generate -d True
+uv run python -m main.generate -d True
 ```
 
 ## ❓ FAQ
