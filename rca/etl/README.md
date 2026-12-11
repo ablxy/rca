@@ -14,6 +14,9 @@ export ETL_OPERATIONS=/tmp/etl-operations.json
 
 将 `ETL_LINEAGE_GRAPH` 设为 lineage-tool 扫描生成的 `doc/lineage/lineage.json` 的绝对路径。
 保留同次扫描的 `dangling-report.md` 在图谱旁，供调查识别悬空和歧义引用。图谱更新由 lineage-tool 的扫描流程负责。
+追溯读取图中的 `nodes` 和 `edges`，按边上的 `source`、`target` 和 `kind` 遍历。
+旧扫描中的数据集路径若含名为「废弃」的目录，默认从查询结果排除。
+当扫描缺少引用分类，或旁边的报告无法识别时，调查会注明证据缺口；已解析的边仍可查询。
 
 ```bash
 export ETL_LINEAGE_GRAPH=/srv/ebi/doc/lineage/lineage.json

@@ -34,8 +34,9 @@ def lineage_summary(key, item):
     direction = "下游" if params.get("direction") == "down" else "上游"
     lines = [f"{heading}　{result['root']} 的{direction}追溯返回 {len(result['edges'])} 条边。"]
     for edge in result["edges"]:
+        confidence = edge.get("confidence")
         lines.append(f"{edge['source']} --{edge['kind']}--> {edge['target']}　"
-                     f"证据 {edge.get('evidence') or '未提供'}，置信度 {edge.get('confidence') or '未提供'}")
+                     f"证据 {edge.get('evidence') or '未提供'}，置信度 {confidence if confidence is not None else '未提供'}")
     for ref in result["references"]:
         status = "悬空" if ref["status"] == "dangling" else "歧义"
         lines.append(f"{status}引用　{ref['source']} · {ref['kind']} · {ref['target']}　{ref.get('category', '')}")
