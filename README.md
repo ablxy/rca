@@ -1,5 +1,7 @@
 # OpenRCA
 
+电商数仓的生产诊断入口使用 LangChain Deep Agents，通过 MCP 核对 RPA → Kettle → MySQL。[ETL Agent 配置与使用](rca/etl/README.md)
+
 ![Python Version](https://img.shields.io/badge/Python-3776AB?&logo=python&logoColor=white-blue&label=3.10%20%7C%203.11)&ensp;
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)&ensp;
 ![Welcome](https://img.shields.io/badge/contributions-welcome-brightgreen.svg?style=flat)

@@ -1,0 +1,39 @@
+{
+  "_graphql_roots": {"rpaRun": ["batchId"], "orderBatch": ["id"]},
+  "rpa_batch": {
+    "source": "graphql",
+    "description": "示例字段，需按真实 schema 改写。查询原始采集批次、分页和产物版本。",
+    "parameters": ["batch"],
+    "statement": "query RpaBatch($batch: ID!) { rpaRun(batchId: $batch) { id status pagesRead rowsExtracted artifactVersion publishedAt } }"
+  },
+  "source_summary": {
+    "source": "graphql",
+    "description": "示例字段，按历史快照和同一口径查询源端数量与版本。",
+    "parameters": ["batch"],
+    "statement": "query SourceSummary($batch: ID!) { orderBatch(id: $batch) { id snapshotVersion expectedDistinctOrders } }"
+  },
+  "kettle_job": {
+    "source": "mysql",
+    "description": "PDI 作业日志，按作业名及 LOGDATE 半开区间检索，时间采用日志库时区。LOGDATE 是日志时间。",
+    "parameters": ["name", "from_time", "until_time"],
+    "statement": "SELECT ID_JOB, JOBNAME, LOGDATE, STATUS, ERRORS FROM pdi_job_log WHERE JOBNAME=%(name)s AND LOGDATE >= %(from_time)s AND LOGDATE < %(until_time)s ORDER BY LOGDATE DESC LIMIT 51"
+  },
+  "kettle_transformation": {
+    "source": "mysql",
+    "description": "PDI 转换日志，返回运行 ID、读写量、更新、拒绝量和错误数。",
+    "parameters": ["name", "from_time", "until_time"],
+    "statement": "SELECT ID_BATCH, TRANSNAME, LOGDATE, STATUS, ERRORS, LINES_READ, LINES_WRITTEN, LINES_UPDATED, LINES_REJECTED FROM pdi_trans_log WHERE TRANSNAME=%(name)s AND LOGDATE >= %(from_time)s AND LOGDATE < %(until_time)s ORDER BY LOGDATE DESC LIMIT 51"
+  },
+  "kettle_steps": {
+    "source": "mysql",
+    "description": "按转换名和转换日志的 ID_BATCH 查看同一次运行的步骤指标。",
+    "parameters": ["name", "run_id"],
+    "statement": "SELECT STEPNAME, STEP_COPY, LINES_READ, LINES_WRITTEN, LINES_REJECTED, ERRORS FROM pdi_step_log WHERE TRANSNAME=%(name)s AND ID_BATCH=%(run_id)s ORDER BY STEPNAME, STEP_COPY LIMIT 51"
+  },
+  "warehouse_batch": {
+    "source": "mysql",
+    "description": "示例订单事实表，按加载批次核对行数、业务键数和数据水位。需确认表粒度及更新策略。",
+    "parameters": ["batch"],
+    "statement": "SELECT COUNT(*) AS row_count, COUNT(DISTINCT order_id) AS distinct_orders, MAX(loaded_at) AS watermark FROM fact_orders WHERE load_batch=%(batch)s"
+  }
+}
