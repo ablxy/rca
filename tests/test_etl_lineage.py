@@ -12,6 +12,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
+from rca.etl.__main__ import work
 from rca.etl.agent import investigate
 
 
@@ -137,6 +138,27 @@ class LineageInvestigationTest(unittest.IsolatedAsyncioTestCase):
             return f"E{len(records)}"
 
         return await investigate(f"核查 {node} 的{direction}链路及 B7 批次", record, model)
+
+    async def test_saved_case_only_reports_observed_lineage_without_runtime_evidence(self):
+        async def investigate_case(question, record):
+            model = InvestigationModel(arguments={"node": "orders-report", "depth": 1})
+            report = await investigate(question, record, model)
+            return report + "\n已确认该批次作业失败"
+
+        with patch("rca.etl.__main__.investigate", new=investigate_case):
+            for location in (str(self.graph), ""):
+                with self.subTest(location=location), patch.dict(os.environ, {"ETL_LINEAGE_GRAPH": location}):
+                    folder = self.graph.parent
+                    await work(folder, {"question": "核查报表的来源", "evidence": {}})
+                    case = json.loads((folder / "case.json").read_text(encoding="utf-8"))
+                    self.assertEqual(case["state"], "finished")
+                    self.assertIn("E1", case["report"])
+                    self.assertNotIn("已确认该批次作业失败", case["report"])
+                    if location:
+                        self.assertIn("dataset:sales --exports--> reportset:orders-report", case["report"])
+                        self.assertIn("运行时根因证据不足", case["report"])
+                    else:
+                        self.assertIn("ETL_LINEAGE_GRAPH", case["report"])
 
     async def test_report_to_source_and_batch_evidence(self):
         class Handler(BaseHTTPRequestHandler):
