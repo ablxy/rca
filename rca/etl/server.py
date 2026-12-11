@@ -10,10 +10,10 @@ from graphql import (FieldNode, OperationDefinitionNode, OperationType, Variable
                      build_schema, graphql_sync, parse)
 from mcp.server.fastmcp import FastMCP
 
+from .limits import MAX_BYTES
 from .lineage import trace
 
 mcp = FastMCP("etl-evidence")
-MAX_BYTES = 32768
 NAME = re.compile(r"[_A-Za-z][_0-9A-Za-z]*")
 TYPE = "kind name ofType { kind name ofType { kind name ofType { kind name } } }"
 
