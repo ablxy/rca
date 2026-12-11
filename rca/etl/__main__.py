@@ -18,6 +18,38 @@ def save(path, data):
     tmp.replace(path)
 
 
+def lineage_summary(key, item):
+    result = item["result"]
+    params = item["parameters"]
+    node = params.get("node", "")
+    heading = f"{key} · {node}"
+    if result.get("status") == "not_found":
+        return f"{heading}　图谱中查无此节点，请核对名称或完整 ID。"
+    if result.get("status") == "ambiguous":
+        more = "（候选列表已截断）" if result["truncated"] else ""
+        return f"{heading}　请用完整 ID 选择同名节点{more}。\n" + "\n".join(result["candidates"])
+    if result.get("status") != "ok":
+        return f"{heading}　血缘追溯不可用。{result.get('gap', '请核对扫描产物。')}"
+
+    direction = "下游" if params.get("direction") == "down" else "上游"
+    lines = [f"{heading}　{result['root']} 的{direction}追溯返回 {len(result['edges'])} 条边。"]
+    for edge in result["edges"]:
+        confidence = edge.get("confidence")
+        lines.append(f"{edge['source']} --{edge['kind']}--> {edge['target']}　"
+                     f"证据 {edge.get('evidence') or '未提供'}，置信度 {confidence if confidence is not None else '未提供'}")
+    for ref in result["references"]:
+        status = "悬空" if ref["status"] == "dangling" else "歧义"
+        lines.append(f"{status}引用　{ref['source']} · {ref['kind']} · {ref['target']}　{ref.get('category', '')}")
+        if ref.get("candidates"):
+            lines.append(f"候选　{ref['candidates']}")
+    if result["truncated"]:
+        lines.append("追溯结果已截断，可缩小深度或边类型。")
+    if result["depth_limited"]:
+        lines.append("所选深度以外仍有相邻边。")
+    lines.extend(result["gaps"])
+    return "\n".join(lines)
+
+
 async def work(folder, case):
     evidence = case["evidence"]
 
@@ -36,7 +68,12 @@ async def work(folder, case):
         observed = {k for k, v in evidence.items()
                     if v["source"] in {"evidence", "platform_query"} and "gap" not in v["result"]}
         if cited - evidence.keys() or not cited.intersection(observed):
-            report = "证据不足。未取得可引用的业务观测或报告引用无效。请根据取证记录核实原批次、查询口径及缺失来源。"
+            traces = [lineage_summary(k, v) for k, v in evidence.items()
+                      if v["source"] == "trace_lineage" and (k in cited or not cited)]
+            if traces and not cited - evidence.keys():
+                report = "运行时根因证据不足。静态血缘观测如下。\n\n" + "\n\n".join(traces)
+            else:
+                report = "证据不足。未取得可引用的业务观测或报告引用无效。请根据取证记录核实原批次、查询口径及缺失来源。"
         case.update(state="finished", report=report)
     except TimeoutError:
         case.update(state="timed_out", report="调查预算已耗尽。已取得的证据见 evidence，根因尚未核实。")
