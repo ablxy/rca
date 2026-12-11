@@ -251,3 +251,21 @@ class LineageInvestigationTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("仅覆盖部分链路", report)
         self.assertIn("--reads-->", report)
         self.assertLess(report.count("--reads-->"), 600)
+
+    async def test_partial_reference_classifications(self):
+        # One recognized table does not establish coverage for the other section.
+        self.references.write_text(REFERENCE_REPORT.split("## 歧义引用")[0] +
+                                   "## 歧义引用\n\n见外部分类记录。\n", encoding="utf-8")
+        report = await self.report("entity:orders", "down", depth=1)
+        self.assertIn("dangling query_dataset obsolete", report)
+        self.assertIn("ambiguous references incomplete", report)
+
+        # An inline category overrides only that category in the sibling report.
+        graph = graph_fixture()
+        graph["dangling"] = []
+        self.graph.write_text(json.dumps(graph), encoding="utf-8")
+        self.references.write_text(REFERENCE_REPORT, encoding="utf-8")
+        report = await self.report("entity:orders", "down", depth=1)
+        self.assertIn("ambiguous options_dataset plain", report)
+        self.assertNotIn("dangling query_dataset", report)
+        self.assertNotIn("references incomplete", report)

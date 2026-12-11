@@ -6,7 +6,7 @@ from collections import defaultdict, deque
 from pathlib import Path
 from typing import Literal
 
-MAX_BYTES = 32768
+from .limits import MAX_BYTES
 
 
 def _size(value):
@@ -62,12 +62,12 @@ def _matches(node, name):
     return node["id"].startswith("table:") and name == suffix.rsplit(".", 1)[-1]
 
 
-def _markdown_references(path):
+def _markdown_references(path, needed):
     """Read classified reference tables with explicit source, kind and target columns."""
     try:
         lines = path.read_text(encoding="utf-8-sig").splitlines()
     except (OSError, UnicodeError):
-        return [], ["dangling-report.md is unavailable; unresolved references are unknown"]
+        return [], [f"{status} references unknown: dangling-report.md is unavailable" for status in needed]
 
     columns = {
         "source": {"source", "from", "来源", "来源节点", "源节点", "引用方"},
@@ -79,8 +79,9 @@ def _markdown_references(path):
     references = []
     headers = {}
     status = None
-    saw_table = False
-    unknown_table = False
+    section_level = 0
+    recognized = set()
+    incomplete = set()
     for line in lines:
         line = line.strip()
         if line.startswith("#"):
@@ -88,9 +89,11 @@ def _markdown_references(path):
             sections = [key for key, labels in (("dangling", ("悬空", "dangling")),
                                                 ("ambiguous", ("歧义", "ambiguous")))
                         if any(label in heading for label in labels)]
-            if len(sections) == 1:
+            level = len(line) - len(line.lstrip("#"))
+            if len(sections) == 1 and sections[0] in needed:
                 status = sections[0]
-            elif sections or "解析错误" in heading or "parse error" in heading:
+                section_level = level
+            elif sections or level <= section_level:
                 status = None
             headers = {}
         elif status and "|" in line:
@@ -101,29 +104,36 @@ def _markdown_references(path):
                       for key, labels in columns.items() if cell.lower() in labels}
             if {"source", "kind", "target"} <= mapped.keys():
                 headers = mapped
-                saw_table = True
+                recognized.add(status)
             elif headers and max(headers.values()) < len(cells):
-                references.append({**{key: cells[index] for key, index in headers.items()},
-                                   "status": status})
+                record = {key: cells[index] for key, index in headers.items()}
+                if all(record[key] for key in ("source", "kind", "target")):
+                    references.append({**record, "status": status})
+                else:
+                    incomplete.add(status)
             else:
-                unknown_table = True
+                incomplete.add(status)
         elif not line:
             headers = {}
-        elif status and line.startswith(("-", "*", "1.")):
-            unknown_table = True
-    gaps = [] if saw_table and not unknown_table else [
-        "Could not verify all reference classifications in dangling-report.md"
-    ]
+        elif status:
+            incomplete.add(status)
+    gaps = [f"{status} references incomplete: could not verify the section in dangling-report.md"
+            for status in needed if status not in recognized or status in incomplete]
     return references, gaps
 
 
 def _references(scan, path):
-    if "dangling" not in scan and "ambiguous" not in scan:
-        return _markdown_references(path.with_name("dangling-report.md"))
     references = []
+    missing = []
     for status in ("dangling", "ambiguous"):
-        for ref in scan.get(status, []):
+        if status not in scan:
+            missing.append(status)
+            continue
+        for ref in scan[status]:
             references.append({**ref, "status": status})
+    if missing:
+        reported, gaps = _markdown_references(path.with_name("dangling-report.md"), missing)
+        return references + reported, gaps
     return references, []
 
 
