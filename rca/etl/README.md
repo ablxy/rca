@@ -10,6 +10,22 @@ cp rca/etl/operations.example.json /tmp/etl-operations.json
 export ETL_OPERATIONS=/tmp/etl-operations.json
 ```
 
+## 从报表追溯数据来源
+
+将 `ETL_LINEAGE_GRAPH` 设为 lineage-tool 扫描生成的 `doc/lineage/lineage.json` 的绝对路径。
+保留同次扫描的 `dangling-report.md` 在图谱旁，供调查识别悬空和歧义引用。图谱更新由 lineage-tool 的扫描流程负责。
+
+```bash
+export ETL_LINEAGE_GRAPH=/srv/ebi/doc/lineage/lineage.json
+python -m rca.etl run '订单日报在 B7 批次的金额偏低，请从报表追溯来源并查找原因'
+python -m rca.etl run '从实体 entity:示例/订单 向下追两层，哪些表和作业会受影响？'
+```
+
+`trace_lineage` 的 `up` 沿入边查来源，`down` 沿出边查影响。可在请求中指定追溯深度和边类型。
+短名匹配多个节点时，选用返回的完整 ID 继续调查。链路中的边保留扫描方向，例如
+`table → dataset → reportset → language`，作业中的 SQL 也可直接读写表。
+报告用 E 编号引用静态依赖和各次运行观测。图谱截断时可缩小深度或边类型，实际批次的故障原因需结合运行观测核实。
+
 ## 接电商平台、RPA 和目标库
 
 设置 ETL_GRAPHQL_URL 和只读 ETL_GRAPHQL_TOKEN。schema 工具默认通过 introspection 查看 query 根类型或指定类型。如果平台禁用 introspection，将导出的 SDL 文件绝对路径放入 ETL_GRAPHQL_SCHEMA。schema 用于发现字段，业务取数仍需在线接口。

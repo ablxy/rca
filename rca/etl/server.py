@@ -3,11 +3,14 @@ import json
 import os
 import re
 from pathlib import Path
+from typing import Literal
 
 import httpx
 from graphql import (FieldNode, OperationDefinitionNode, OperationType, VariableNode,
                      build_schema, graphql_sync, parse)
 from mcp.server.fastmcp import FastMCP
+
+from .lineage import trace
 
 mcp = FastMCP("etl-evidence")
 MAX_BYTES = 32768
@@ -18,6 +21,16 @@ TYPE = "kind name ofType { kind name ofType { kind name ofType { kind name } } }
 def operations():
     path = os.getenv("ETL_OPERATIONS")
     return json.loads(Path(path).read_text(encoding="utf-8")) if path else {}
+
+
+@mcp.tool()
+def trace_lineage(node: str, direction: Literal["up", "down"] = "up",
+                  depth: int | None = None, kinds: list[str] | None = None) -> dict:
+    """Trace a name or full node ID in the configured static scan. Up follows data sources,
+    down follows impact. Optionally limit depth and edge kinds (e.g. reads, writes).
+    Inspect status, evidence, unresolved references and limits before planning runtime checks.
+    """
+    return trace(node, direction, depth, kinds)
 
 
 @mcp.tool()
