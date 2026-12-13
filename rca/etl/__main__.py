@@ -31,12 +31,22 @@ def lineage_summary(key, item):
     if result.get("status") != "ok":
         return f"{heading}　血缘追溯不可用。{result.get('gap', '请核对扫描产物。')}"
 
-    direction = "下游" if params.get("direction") == "down" else "上游"
-    lines = [f"{heading}　{result['root']} 的{direction}追溯返回 {len(result['edges'])} 条边。"]
+    scope = "下游" if params.get("direction") == "down" else "上游"
+    if params.get("depth") is not None:
+        scope += f" {params['depth']} 层"
+    if params.get("kinds"):
+        scope += f"（{'、'.join(params['kinds'])}）"
+    lines = [f"{heading}　{result['root']} 的{scope}追溯返回 {len(result['edges'])} 条边。"]
+    relations = {}
     for edge in result["edges"]:
+        relation = (edge["source"], edge["kind"], edge["target"])
         confidence = edge.get("confidence")
-        lines.append(f"{edge['source']} --{edge['kind']}--> {edge['target']}　"
-                     f"证据 {edge.get('evidence') or '未提供'}，置信度 {confidence if confidence is not None else '未提供'}")
+        detail = (f"证据 {edge.get('evidence') or '未提供'}，"
+                  f"置信度 {confidence if confidence is not None else '未提供'}")
+        relations.setdefault(relation, []).append(detail)
+    for (source, kind, target), details in relations.items():
+        count = f" ×{len(details)}" if len(details) > 1 else ""
+        lines.append(f"{source} --{kind}--> {target}{count}　" + " / ".join(details))
     for ref in result["references"]:
         status = "悬空" if ref["status"] == "dangling" else "歧义"
         lines.append(f"{status}引用　{ref['source']} · {ref['kind']} · {ref['target']}　{ref.get('category', '')}")

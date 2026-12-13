@@ -1,4 +1,4 @@
-"""Exercise the investigation entry point with static graph and runtime evidence fixtures."""
+"""Exercise the investigation entry point with CLI trace and runtime evidence fixtures."""
 import json
 import os
 import tempfile
@@ -11,37 +11,14 @@ from unittest.mock import patch
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from mcp.client.stdio import get_default_environment
 
 from rca.etl.__main__ import work
 from rca.etl.agent import investigate
 
 
-def graph_fixture():
-    # The job SQL cycle and parallel statements are adapted from the supplied CLI
-    # example. All names, paths and remaining branches are synthetic.
-    links = [
-        ("entity:orders", "triggers", "job:load", "orders.json"),
-        ("entity:orders", "entity_table", "table:mysql.orders", "orders.json"),
-        ("entity:orders", "sync_doris", "table:ebi_ods.orders", "orders.json"),
-        ("job:load", "runs", "trans:load", "load.kjb"),
-        ("table:source.incoming", "reads", "trans:load", "load.ktr"),
-        ("trans:load", "executes_job", "job:audit", "load.ktr"),
-        ("trans:load", "writes", "table:ebi_ods.orders", "load.ktr"),
-        ("table:ebi_ods.orders", "reads", "model:dws/summary", "summary.sql"),
-        ("model:dws/summary", "writes", "table:ebi_dws.summary", "summary.sql"),
-        ("table:ebi_dws.summary", "reads", "dataset:sales", "sales.sql"),
-        ("share:dates", "includes", "dataset:sales", "sales.sql"),
-        ("dataset:sales", "exports", "reportset:orders-report", "orders-report.json"),
-        ("reportset:orders-report", "lang", "language:orders_zh", "orders_zh.properties"),
-        ("table:ebi_dws.summary", "reads", "dataset:sales/plain", "plain.sql"),
-        ("table:ebi_dws.summary", "reads", "dataset:sales/废弃/old", "old.sql"),
-        ("table:source.stock", "reads", "job:balance_sql", "balance.kjb#entry-a"),
-        ("table:source.stock", "reads", "job:balance_sql", "balance.kjb#entry-b"),
-        ("job:balance_sql", "writes", "table:dw.balance", "balance.kjb#entry-a"),
-        ("job:balance_sql", "writes", "table:dw.balance", "balance.kjb#entry-b"),
-        ("table:dw.balance", "reads", "job:balance_sql", "balance.kjb#entry-c"),
-    ]
-    ids = {"dataset:finance/plain", "job:isolated"}
+def trace_result(root, links=(), **metadata):
+    ids = {root}
     edges = []
     for source, kind, target, evidence in links:
         ids.update([source, target])
@@ -50,7 +27,61 @@ def graph_fixture():
     for node in sorted(ids):
         kind, path = node.split(":", 1)
         nodes.append(dict(id=node, type=kind, name=path.split("/")[-1], path=f"{kind}/{path}"))
-    return {"nodes": nodes, "edges": edges}
+    return dict(root=root, nodes=nodes, edges=edges, **metadata)
+
+
+def trace_fixtures():
+    # Synthetic responses for the documented CLI. The cycle and parallel statements
+    # are adapted from the supplied job trace. The adapter never sees a full graph.
+    entity = [
+        ("entity:orders", "triggers", "job:load", "orders.json"),
+        ("entity:orders", "entity_table", "table:mysql.orders", "orders.json"),
+        ("entity:orders", "sync_doris", "table:ebi_ods.orders", "orders.json"),
+    ]
+    job = ("job:load", "runs", "trans:load", "load.kjb")
+    output = ("trans:load", "writes", "table:ebi_ods.orders", "load.ktr")
+    model = [
+        ("table:ebi_ods.orders", "reads", "model:dws/summary", "summary.sql"),
+        ("model:dws/summary", "writes", "table:ebi_dws.summary", "summary.sql"),
+    ]
+    sales = ("table:ebi_dws.summary", "reads", "dataset:sales", "sales.sql")
+    export = ("dataset:sales", "exports", "reportset:orders-report", "orders-report.json")
+    language = ("reportset:orders-report", "lang", "language:orders_zh", "orders_zh.properties")
+    plain = ("table:ebi_dws.summary", "reads", "dataset:sales/plain", "plain.sql")
+    upstream = [
+        export, sales, ("share:dates", "includes", "dataset:sales", "sales.sql"),
+        *reversed(model), output, job, ("table:source.incoming", "reads", "trans:load", "load.ktr"),
+        entity[0], entity[2],
+    ]
+    downstream = [
+        *entity, job, output, ("trans:load", "executes_job", "job:audit", "load.ktr"),
+        *model, sales, plain, ("table:ebi_dws.summary", "reads", "dataset:sales/废弃/old", "old.sql"),
+        export, language,
+    ]
+    writes = [
+        ("job:balance_sql", "writes", "table:dw.balance", "balance.kjb#entry-a"),
+        ("job:balance_sql", "writes", "table:dw.balance", "balance.kjb#entry-b"),
+    ]
+    sql = [
+        *writes,
+        ("table:source.stock", "reads", "job:balance_sql", "balance.kjb#entry-a"),
+        ("table:source.stock", "reads", "job:balance_sql", "balance.kjb#entry-b"),
+        ("table:dw.balance", "reads", "job:balance_sql", "balance.kjb#entry-c"),
+    ]
+    return [
+        dict(request=["orders-report", "up", 1, []], result=trace_result("reportset:orders-report", [export])),
+        dict(request=["orders-report", "up", 12, []], result=trace_result("reportset:orders-report", upstream)),
+        dict(request=["language:orders_zh", "up", 1, []], result=trace_result("language:orders_zh", [language])),
+        dict(request=["dataset:sales/plain", "up", 1, []], result=trace_result("dataset:sales/plain", [plain])),
+        dict(request=["entity:orders", "down", 12, []], result=trace_result("entity:orders", downstream)),
+        dict(request=["entity:orders", "down", 1, []], result=trace_result("entity:orders", entity)),
+        dict(request=["table:dw.balance", "up", None, []], result=trace_result("table:dw.balance", sql)),
+        dict(request=["job:balance_sql", "down", None, ["writes"]], result=trace_result("job:balance_sql", writes)),
+        dict(request=["job:isolated", "up", None, []], result=trace_result("job:isolated")),
+        dict(request=["plain", "up", None, []], exit_code=2,
+             result={"status": "ambiguous", "candidates": ["dataset:finance/plain", "dataset:sales/plain"]}),
+        dict(request=["missing", "up", None, []], stderr="未找到节点 missing"),
+    ]
 
 
 # The producer documentation puts unresolved references in a sibling report.
@@ -73,6 +104,8 @@ REFERENCE_REPORT = """## 悬空引用
 def report_trace(item):
     result = item["result"]
     lines = [f"{item['id']} {result.get('status', '工具缺口')}"]
+    if "gap" in result:
+        lines.append(result["gap"])
     lines.extend(result.get("candidates", []))
     lines.extend(n["id"] for n in result.get("nodes", []))
     for edge in result.get("edges", []):
@@ -122,11 +155,15 @@ class LineageInvestigationTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.graph = Path(directory.name) / "lineage.json"
-        self.graph.write_text(json.dumps(graph_fixture(), ensure_ascii=False), encoding="utf-8")
+        self.graph = Path(directory.name) / "扫描 结果.json"
+        self.graph.write_text(json.dumps(trace_fixtures(), ensure_ascii=False), encoding="utf-8")
         self.references = self.graph.with_name("dangling-report.md")
         self.references.write_text(REFERENCE_REPORT, encoding="utf-8")
-        self.enterContext(patch.dict(os.environ, {"ETL_LINEAGE_GRAPH": str(self.graph), "ETL_OPERATIONS": ""}))
+        self.enterContext(patch.dict(os.environ, {
+            "ETL_LINEAGE_GRAPH": str(self.graph), "ETL_LINEAGE_PYTHON": "", "ETL_OPERATIONS": "",
+            "PYTHONPATH": str(Path(__file__).resolve().parent / "fixtures"),
+            "ETL_MYSQL_PASSWORD": "fixture-only",
+        }))
 
     async def report(self, node, direction="up", *, collect_evidence=False, **filters):
         model = InvestigationModel(arguments=dict(node=node, direction=direction, **filters),
@@ -173,6 +210,8 @@ class LineageInvestigationTest(unittest.IsolatedAsyncioTestCase):
                                 "statement": "query Summary($batch: ID!){summaryBatch(id:$batch){id status}}"}}
         cfg = self.graph.with_name("operations.json")
         cfg.write_text(json.dumps(op), encoding="utf-8")
+        local_env = {**get_default_environment(), "NO_PROXY": "127.0.0.1"}
+        self.enterContext(patch("mcp.client.stdio.get_default_environment", return_value=local_env))
         with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:
@@ -209,7 +248,8 @@ class LineageInvestigationTest(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertIn(segment, report)
         self.assertNotIn("--query_dataset-->", report)
-        self.assertNotIn("废弃", report)
+        self.assertNotIn("dataset:sales/废弃/old", report)
+        self.assertIn("已排除废弃目录", report)
 
     async def test_sql_job_cycle_keeps_parallel_reads_and_writes(self):
         report = await self.report("table:dw.balance", "up")
@@ -220,6 +260,21 @@ class LineageInvestigationTest(unittest.IsolatedAsyncioTestCase):
         report = await self.report("job:balance_sql", "down", kinds=["writes"])
         self.assertIn("job:balance_sql --writes--> table:dw.balance", report)
         self.assertNotIn("--reads-->", report)
+
+    async def test_saved_case_groups_parallel_edges_and_retains_their_evidence(self):
+        async def investigate_case(question, record):
+            model = InvestigationModel(arguments={"node": "table:dw.balance"})
+            return await investigate(question, record, model)
+
+        case = {"question": "核查结存表上游作业", "evidence": {}}
+        with patch("rca.etl.__main__.investigate", new=investigate_case):
+            await work(self.graph.parent, case)
+        report = case["report"]
+        self.assertIn("job:balance_sql --writes--> table:dw.balance ×2", report)
+        self.assertIn("table:source.stock --reads--> job:balance_sql ×2", report)
+        self.assertIn("table:dw.balance --reads--> job:balance_sql", report)
+        for marker in ("entry-a", "entry-b", "entry-c"):
+            self.assertIn(f"balance.kjb#{marker}", report)
 
     async def test_disambiguation_missing_node_and_isolated_node(self):
         report = await self.report("plain")
@@ -240,14 +295,11 @@ class LineageInvestigationTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("--query_dataset-->", report)
 
     async def test_wide_fanout_returns_partial_report(self):
-        graph = graph_fixture()
-        for i in range(600):
-            node = f"dataset:consumer{i}"
-            graph["nodes"].append(dict(id=node, type="dataset", name=f"consumer{i}", path=f"dataset/consumer{i}"))
-            graph["edges"].append(dict(source="table:ebi_dws.summary", target=node, kind="reads",
-                                       confidence="confirmed", evidence=f"consumer{i}.sql"))
-        self.graph.write_text(json.dumps(graph), encoding="utf-8")
-        report = await self.report("table:ebi_dws.summary", "down", depth=1)
+        root = "table:ebi_dws.summary"
+        links = [(root, "reads", f"dataset:consumer{i}", f"consumer{i}.sql") for i in range(600)]
+        cases = [dict(request=[root, "down", 1, []], result=trace_result(root, links))]
+        self.graph.write_text(json.dumps(cases), encoding="utf-8")
+        report = await self.report(root, "down", depth=1)
         self.assertIn("仅覆盖部分链路", report)
         self.assertIn("--reads-->", report)
         self.assertLess(report.count("--reads-->"), 600)
@@ -261,11 +313,33 @@ class LineageInvestigationTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ambiguous references incomplete", report)
 
         # An inline category overrides only that category in the sibling report.
-        graph = graph_fixture()
-        graph["dangling"] = []
-        self.graph.write_text(json.dumps(graph), encoding="utf-8")
+        cases = trace_fixtures()
+        for case in cases:
+            if case["request"][0] == "entity:orders":
+                case["result"]["dangling"] = []
+        self.graph.write_text(json.dumps(cases), encoding="utf-8")
         self.references.write_text(REFERENCE_REPORT, encoding="utf-8")
         report = await self.report("entity:orders", "down", depth=1)
         self.assertIn("ambiguous options_dataset plain", report)
         self.assertNotIn("dangling query_dataset", report)
         self.assertNotIn("references incomplete", report)
+
+    async def test_cli_owns_lookup_and_repeated_kind_selection(self):
+        alias = "--graph"
+        links = [("job:同步", "writes", "table:dw.total", "同步.kjb")]
+        cases = [dict(request=[alias, "down", 2, ["runs", "writes"]],
+                      result=trace_result("job:同步", links))]
+        self.graph.write_text(json.dumps(cases), encoding="utf-8")
+        report = await self.report(alias, "down", depth=2, kinds=["runs", "writes"])
+        self.assertIn("job:同步 --writes--> table:dw.total", report)
+
+    async def test_cli_errors_are_evidence_gaps(self):
+        with patch.dict(os.environ, {"ETL_LINEAGE_PYTHON": str(self.graph.parent / "missing-python")}):
+            self.assertIn("ETL_LINEAGE_PYTHON", await self.report("orders-report", depth=1))
+        cases = [dict(request=["orders-report", "up", 1, []], result={"edges": []}),
+                 dict(request=["unknown", "up", None, []], stderr="internal failure: secret contents")]
+        self.graph.write_text(json.dumps(cases), encoding="utf-8")
+        self.assertIn("unavailable", await self.report("orders-report", depth=1))
+        report = await self.report("unknown")
+        self.assertIn("unavailable", report)
+        self.assertNotIn("secret contents", report)

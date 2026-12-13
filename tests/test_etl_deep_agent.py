@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
+from mcp.client.stdio import get_default_environment
 
 from rca.etl.agent import investigate
 from rca.etl.server import evidence
@@ -44,7 +45,9 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             items.append(item)
             return f"E{len(items)}"
 
-        with patch.dict(os.environ, env):
+        # A system HTTP proxy must not receive requests for the loopback fixture.
+        local_env = {**get_default_environment(), "NO_PROXY": "127.0.0.1"}
+        with patch.dict(os.environ, env), patch("mcp.client.stdio.get_default_environment", return_value=local_env):
             report = await investigate("核对 B7", record, ScriptedModel(messages=iter([*messages, "E2"])))
         self.assertEqual(report, "E2")
         self.assertEqual(requests[0]["variables"], {"batch": "B7"})

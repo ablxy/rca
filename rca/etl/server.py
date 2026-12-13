@@ -1,4 +1,5 @@
 """Read-only diagnostics exposed through MCP over stdio."""
+import asyncio
 import json
 import os
 import re
@@ -24,13 +25,13 @@ def operations():
 
 
 @mcp.tool()
-def trace_lineage(node: str, direction: Literal["up", "down"] = "up",
-                  depth: int | None = None, kinds: list[str] | None = None) -> dict:
+async def trace_lineage(node: str, direction: Literal["up", "down"] = "up",
+                        depth: int | None = None, kinds: list[str] | None = None) -> dict:
     """Trace a name or full node ID in the configured static scan. Up follows data sources,
     down follows impact. Optionally limit depth and edge kinds (e.g. reads, writes).
     Inspect status, evidence, unresolved references and limits before planning runtime checks.
     """
-    return trace(node, direction, depth, kinds)
+    return await asyncio.to_thread(trace, node, direction, depth, kinds)
 
 
 @mcp.tool()
@@ -155,8 +156,6 @@ def mysql(statement, params):
 @mcp.tool()
 async def evidence(operation: str, parameters: dict) -> dict:
     """Run a named catalog operation using its exact parameters. Empty results are not failures."""
-    import asyncio
-
     spec = operations().get(operation)
     if not spec:
         return {"gap": "Unknown operation; inspect catalog"}

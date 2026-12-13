@@ -12,22 +12,37 @@ export ETL_OPERATIONS=/tmp/etl-operations.json
 
 ## 从报表追溯数据来源
 
-将 `ETL_LINEAGE_GRAPH` 设为 lineage-tool 扫描生成的 `doc/lineage/lineage.json` 的绝对路径。
-保留同次扫描的 `dangling-report.md` 在图谱旁，供调查识别悬空和歧义引用。图谱更新由 lineage-tool 的扫描流程负责。
-追溯读取图中的 `nodes` 和 `edges`，按边上的 `source`、`target` 和 `kind` 遍历。
-旧扫描中的数据集路径若含名为「废弃」的目录，默认从查询结果排除。
-当扫描缺少引用分类，或旁边的报告无法识别时，调查会注明证据缺口；已解析的边仍可查询。
+MCP 调用 `python -m lineage_tool trace --format json`，由 lineage-tool 统一解析名称、选择边和遍历图谱。
+将 `ETL_LINEAGE_GRAPH` 设为扫描产物 `doc/lineage/lineage.json` 的绝对路径，并在旁边保留同次扫描的
+`dangling-report.md`。扫描和图谱更新由 lineage-tool 负责。
+
+如果已用 uv 在另一个仓库运行 lineage-tool，设置 `ETL_LINEAGE_PYTHON` 指向该项目虚拟环境的解释器。
+例如在 PowerShell 中，按实际仓库位置调整路径，先验证工具能输出 JSON。
+
+```powershell
+$env:ETL_LINEAGE_PYTHON = 'E:\code\dataset\tools\lineage-tool\.venv\Scripts\python.exe'
+$env:ETL_LINEAGE_GRAPH = 'E:\code\dataset\doc\lineage\lineage.json'
+& $env:ETL_LINEAGE_PYTHON -m lineage_tool trace orders --up --depth 4 --format json --graph $env:ETL_LINEAGE_GRAPH
+python -m rca.etl run '向上追溯 orders 四层，列出写入作业及来源表'
+```
+
+省略 `ETL_LINEAGE_PYTHON` 时使用 RCA 的 Python 解释器。可在该环境安装数据集仓库中的工具。
 
 ```bash
+python -m pip install -e /srv/ebi/tools/lineage-tool
 export ETL_LINEAGE_GRAPH=/srv/ebi/doc/lineage/lineage.json
 python -m rca.etl run '订单日报在 B7 批次的金额偏低，请从报表追溯来源并查找原因'
 python -m rca.etl run '从实体 entity:示例/订单 向下追两层，哪些表和作业会受影响？'
 ```
 
-`trace_lineage` 的 `up` 沿入边查来源，`down` 沿出边查影响。可在请求中指定追溯深度和边类型。
-短名匹配多个节点时，选用返回的完整 ID 继续调查。链路中的边保留扫描方向，例如
-`table → dataset → reportset → language`，作业中的 SQL 也可直接读写表。
-报告用 E 编号引用静态依赖和各次运行观测。图谱截断时可缩小深度或边类型，实际批次的故障原因需结合运行观测核实。
+`trace_lineage` 的 `up` 沿入边查来源，`down` 沿出边查影响。深度和边类型分别传给 `--depth` 和可重复的 `--kind`。
+短名匹配多个节点时，选用返回的完整 ID 继续调查。MCP 读取 JSON 子图中的 `nodes` 和 `edges`，
+保留各条边的 `source`、`target`、`kind`、证据和置信度。旧图中位于「废弃」目录的数据集及其直接关联边会被过滤。
+悬空和歧义引用优先从返回结果读取，缺项从同次扫描的引用报告补充，无法识别的分类会标明缺口。
+
+单次命令超时为 20 秒，MCP 血缘结果上限为 32 KiB。遇到截断时可缩小深度或限定关系类型。
+若解释器、图谱或返回格式有误，调查会标记血缘工具不可用。报告用 E 编号引用静态依赖和运行观测。
+同一作业读写多张表时，需通过具体写入 SQL 或转换配置核实输入关系，再结合故障批次的运行记录判断根因。
 
 ## 接电商平台、RPA 和目标库
 
