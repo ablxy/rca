@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import sys
+from collections import defaultdict, deque
 from pathlib import Path
 from typing import Literal
 
@@ -133,8 +134,29 @@ def _references(data, path):
     return references, []
 
 
-def _compact_trace(data, path, query, kinds):
-    """Keep the CLI's order and all parallel edges, including both endpoints per edge."""
+def _bfs_edges(nodes, edges, root, direction, excluded):
+    """Order the returned subgraph before truncation. Keep back and parallel edges."""
+    origin, neighbor = ("target", "source") if direction == "up" else ("source", "target")
+    adjacent = defaultdict(list)
+    for edge in edges:
+        endpoints = (edge[origin], edge[neighbor])
+        if not edge["kind"] or any(key not in nodes for key in endpoints):
+            raise ValueError("Invalid trace edge")
+        if not excluded.intersection(endpoints):
+            adjacent[edge[origin]].append(edge)
+
+    queue = deque([root])
+    while queue:
+        current = queue.popleft()
+        for edge in adjacent[current]:
+            node = nodes[edge[neighbor]]
+            if "bfs_depth" not in node:
+                node["bfs_depth"] = nodes[current]["bfs_depth"] + 1
+                queue.append(node["id"])
+            yield edge
+
+
+def _compact_trace(data, path, query, kinds, direction):
     nodes = _nodes_by_id(data["nodes"])
     root = data.get("root") or data.get("start") or query
     if isinstance(root, dict):
@@ -156,18 +178,14 @@ def _compact_trace(data, path, query, kinds):
               "gaps": gaps, "truncated": bool(data.get("truncated")),
               "depth_limited": bool(data.get("depth_limited"))}
     budget = ResponseBudget(result)
-    included = set()
-    if root in nodes:
-        if not budget.add(nodes=[nodes[root]]):
-            return {"status": "unavailable", "gap": "Root node exceeds the response limit"}
-        included.add(root)
-    for edge in data["edges"]:
-        endpoints = (edge["source"], edge["target"])
-        if not edge["kind"] or any(key not in nodes for key in endpoints):
-            raise ValueError("Invalid trace edge")
-        if excluded.intersection(endpoints):
-            continue
-        new_ids = [key for key in dict.fromkeys(endpoints) if key not in included]
+    if root not in nodes:
+        return {"status": "unavailable", "gap": "Trace lacks a resolved root ID"}
+    nodes[root]["bfs_depth"] = 0
+    if not budget.add(nodes=[nodes[root]]):
+        return {"status": "unavailable", "gap": "Root node exceeds the response limit"}
+    included = {root}
+    for edge in _bfs_edges(nodes, data["edges"], root, direction, excluded):
+        new_ids = [key for key in (edge["source"], edge["target"]) if key not in included]
         record = {key: edge.get(key) for key in ("source", "target", "kind", "evidence", "confidence")}
         if not budget.add(edges=[record], nodes=[nodes[key] for key in new_ids]):
             break
@@ -255,6 +273,6 @@ def trace(node: str, direction: Literal["up", "down"] = "up", depth: int | None 
             return _lookup_failure(status, data.get("candidates", []), bool(data.get("truncated")))
         if completed.returncode or status != "ok":
             return _cli_failure(completed.stderr.decode("utf-8", "replace"))
-        return _compact_trace(data, path, node, kinds)
+        return _compact_trace(data, path, node, kinds, direction)
     except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
         return {"status": "unavailable", "gap": "Unsupported lineage-tool trace JSON; check CLI version"}

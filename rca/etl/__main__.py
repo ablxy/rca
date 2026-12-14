@@ -10,6 +10,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from .agent import investigate
+from .layers import layers
 
 
 def save(path, data):
@@ -60,20 +61,46 @@ def lineage_summary(key, item):
     return "\n".join(lines)
 
 
-async def work(folder, case):
+def preview(key, trace):
+    lines = [f"{key} {trace['direction']}血缘"]
+    lines.extend(f"第 {i} 层　{'、'.join(group)}" for i, group in enumerate(trace["layers"]))
+    if trace["truncated"] or trace["depth_limited"]:
+        lines.append("仅展示本次返回范围，存在截断或深度限制。")
+    return "\n".join(lines)
+
+
+async def work(folder, case, *, display=None):
     evidence = case["evidence"]
 
     def record(item):
         key = f"E{len(evidence) + 1}"
         evidence[key] = item
+        result = item["result"]
+        if item["source"] == "trace_lineage" and result.get("status") == "ok":
+            direction = "下游" if item["parameters"].get("direction") == "down" else "上游"
+            trace = dict(direction=direction, layers=layers(result), truncated=result["truncated"],
+                         depth_limited=result["depth_limited"])
+            case.setdefault("lineage", {})[key] = trace
+            if display:
+                display(preview(key, trace))
         save(folder / "case.json", case)
         return key
+
+    def progress(snapshot):
+        previous = case.get("progress")
+        if previous and previous["state"] == "collected":
+            case.setdefault("previous_plans", []).append(previous)
+        case["progress"] = snapshot
+        save(folder / "case.json", case)
+        node = snapshot["started"]
+        if display and node:
+            display(f"{snapshot['trace_id']} 正在核查第 {snapshot['running'][node]} 层　{node}")
 
     case["state"] = "investigating"
     save(folder / "case.json", case)
     try:
         async with asyncio.timeout(300):
-            report = await investigate(case["question"], record)
+            report = await investigate(case["question"], record, progress=progress)
         cited = set(re.findall(r"(?<![A-Za-z0-9])E[0-9]+(?![A-Za-z0-9])", report))
         observed = {k for k, v in evidence.items()
                     if v["source"] in {"evidence", "platform_query"} and "gap" not in v["result"]}
@@ -91,6 +118,25 @@ async def work(folder, case):
         while isinstance(exc, BaseExceptionGroup):
             exc = exc.exceptions[0]
         case.update(state="error", report=f"取证或模型调用失败 ({type(exc).__name__})。请检查配置和服务连接。")
+    sections = [preview(key, trace) for key, trace in case.get("lineage", {}).items()]
+    if "progress" in case:
+        latest = case["progress"]
+        if latest["state"] == "checking":
+            latest["state"] = "interrupted"
+            latest["interrupted"] = latest.pop("running")
+            latest["running"] = {}
+        for index, plan in enumerate([*case.get("previous_plans", []), latest], 1):
+            notes = []
+            for row in plan["results"]:
+                if "skipped_by" in row:
+                    notes.append(f"跳过 {row['node']}，依据 {', '.join(row['skipped_by'])}，未直接查数")
+                if "blocked_by" in row:
+                    notes.append(f"阻塞 {row['node']}，缺少前置证据 {', '.join(row['blocked_by'])}")
+            for a, b in plan.get("cycles", []):
+                notes.append(f"追溯遇到循环，调度时忽略回边 {a} → {b}")
+            if notes:
+                sections.append(f"{plan['trace_id']} 第 {index} 次调度\n" + "\n".join(notes))
+    case["report"] = "\n\n".join([*sections, case["report"]])
     save(folder / "case.json", case)
 
 
@@ -125,7 +171,10 @@ def main():
             parser.error("没有这个调查编号")
         case = json.loads((folder / "case.json").read_text(encoding="utf8"))
     if args.action != "status":
-        asyncio.run(work(folder, case))
+        def display(text):
+            print(text, file=sys.stderr, flush=True)
+
+        asyncio.run(work(folder, case, display=display if args.action == "run" else None))
     print(json.dumps(case, ensure_ascii=False, indent=2))
     if case["state"] == "error":
         raise SystemExit(1)

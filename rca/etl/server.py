@@ -38,7 +38,7 @@ async def trace_lineage(node: str, direction: Literal["up", "down"] = "up",
 def catalog() -> dict:
     """List configured evidence queries, their purpose and required parameters."""
     specs = operations()
-    queries = {key: {k: spec[k] for k in ("source", "description", "parameters")}
+    queries = {key: {k: spec[k] for k in ("source", "description", "parameters", "branch_check")}
             for key, spec in specs.items() if key != "_graphql_roots"}
     return {"operations": queries, "scoped_graphql_roots": specs.get("_graphql_roots", {})}
 
@@ -153,6 +153,22 @@ def mysql(statement, params):
             return json.loads(encoded)
 
 
+def _verified_match(result, params):
+    """Require one complete, scope-matched aggregate from a registered comparison."""
+    if (params.keys() != {"node", "batch", "comparison"} or "gap" in result or result.get("truncated")
+            or not all(isinstance(v, str) and v.strip() for v in params.values())):
+        return False
+    rows = result.get("rows")
+    if isinstance(result.get("data"), dict):
+        rows = list(result["data"].values())
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        return False
+    row = rows[0]
+    count = row.get("mismatch_count")
+    return (all(row.get(k) == v for k, v in params.items())
+            and row.get("complete") in (True, 1) and type(count) is int and count == 0)
+
+
 @mcp.tool()
 async def evidence(operation: str, parameters: dict) -> dict:
     """Run a named catalog operation using its exact parameters. Empty results are not failures."""
@@ -169,10 +185,14 @@ async def evidence(operation: str, parameters: dict) -> dict:
         match = re.match(r"query\s+([_A-Za-z][_A-Za-z0-9]*)\b", statement)
         if not match:
             raise ValueError("Configured operation must begin with a named GraphQL query")
-        return await graphql(statement, parameters, match[1])
-    if spec["source"] == "mysql" and re.match(r"SELECT\s", statement, re.I):
-        return await asyncio.to_thread(mysql, statement, parameters)
-    raise ValueError("Expected a configured SELECT or named GraphQL query")
+        result = await graphql(statement, parameters, match[1])
+    elif spec["source"] == "mysql" and re.match(r"SELECT\s", statement, re.I):
+        result = await asyncio.to_thread(mysql, statement, parameters)
+    else:
+        raise ValueError("Expected a configured SELECT or named GraphQL query")
+    if spec.get("branch_check") is True and _verified_match(result, parameters):
+        return {**result, "branch_match": parameters}
+    return result
 
 
 if __name__ == "__main__":

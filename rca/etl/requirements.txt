@@ -1,4 +1,5 @@
 deepagents==0.7.48
+langchain==1.6.0
 langchain-openai==1.8.8
 mcp>=1.26,<2
 httpx>=0.28,<1

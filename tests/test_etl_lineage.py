@@ -1,4 +1,5 @@
 """Exercise the investigation entry point with CLI trace and runtime evidence fixtures."""
+import asyncio
 import json
 import os
 import tempfile
@@ -15,6 +16,7 @@ from mcp.client.stdio import get_default_environment
 
 from rca.etl.__main__ import work
 from rca.etl.agent import investigate
+from rca.etl.server import trace_lineage
 
 
 def trace_result(root, links=(), **metadata):
@@ -134,20 +136,30 @@ class InvestigationModel(BaseChatModel):
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         observed = [json.loads(m.text) for m in messages if isinstance(m, ToolMessage)]
+        worker = next(m.text for m in messages if m.type == "human").startswith("{")
+        batch_call = dict(id="batch", name="evidence",
+                          args={"operation": "summary_batch", "parameters": {"batch": "B7"}})
         if not observed:
-            answer = AIMessage(content="", tool_calls=[dict(
-                id="trace", name="trace_lineage", args=self.arguments)])
+            action = batch_call if worker else dict(id="trace", name="trace_lineage", args=self.arguments)
+            answer = AIMessage(content="", tool_calls=[action])
+        elif worker:
+            item = observed[0]
+            batch = item["result"]["data"]["summaryBatch"]
+            answer = AIMessage(content=f"{item['id']} {batch['id']} {batch['status']}，源头仍待核实")
+        elif self.collect_evidence and len(observed) == 1:
+            # Attempt a direct business query after a successful trace.
+            answer = AIMessage(content="", tool_calls=[batch_call])
+        elif self.collect_evidence and len(observed) == 2:
+            if "check_layers" not in observed[1].get("gap", ""):
+                answer = AIMessage(content="direct query bypassed dispatch")
+            else:
+                answer = AIMessage(content="", tool_calls=[dict(id="dispatch", name="check_layers",
+                    args={"trace_id": "E1", "checks": {"table:ebi_dws.summary": "查询原批次"}})])
         else:
             chain = report_trace(observed[0])
-            if self.collect_evidence and len(observed) == 1 and "table:ebi_dws.summary" in chain:
-                answer = AIMessage(content="", tool_calls=[dict(id="batch", name="evidence",
-                    args={"operation": "summary_batch", "parameters": {"batch": "B7"}})])
-            else:
-                if self.collect_evidence and len(observed) > 1:
-                    item = observed[-1]
-                    batch = item["result"]["data"]["summaryBatch"]
-                    chain += f"\n{item['id']} {batch['id']} {batch['status']}，源头仍待核实"
-                answer = AIMessage(content=chain)
+            if self.collect_evidence:
+                chain += "\n" + observed[-1]["results"][0]["summary"]
+            answer = AIMessage(content=chain)
         return ChatResult(generations=[ChatGeneration(message=answer)])
 
 
@@ -176,8 +188,86 @@ class LineageInvestigationTest(unittest.IsolatedAsyncioTestCase):
 
         return await investigate(f"核查 {node} 的{direction}链路及 B7 批次", record, model)
 
+    async def test_bfs_distances_use_visible_directed_edges(self):
+        result = await trace_lineage("table:dw.balance")
+        self.assertEqual({n["id"]: n["bfs_depth"] for n in result["nodes"]},
+                         {"table:dw.balance": 0, "job:balance_sql": 1, "table:source.stock": 2})
+        self.assertEqual(len(result["edges"]), 5)
+        result = await trace_lineage("entity:orders", "down", 12)
+        depths = {n["id"]: n["bfs_depth"] for n in result["nodes"]}
+        self.assertEqual(depths["table:ebi_ods.orders"], 1)
+        self.assertEqual(depths["trans:load"], 2)
+        self.assertNotIn("dataset:sales/废弃/old", depths)
+
+    async def test_fast_branch_continues_before_unrelated_slow_node(self):
+        started, finished = [], []
+        snapshots, output, inputs = [], [], []
+        path = self.graph.parent / "case.json"
+        ready = asyncio.Event()
+        next_started = asyncio.Event()
+        tasks = {"trans:load": "核对转换", "table:mysql.orders": "核对订单", "job:load": "核对作业"}
+
+        class LayerModel(InvestigationModel):
+            async def _agenerate(self, messages, **kwargs):
+                request = next(m.text for m in messages if m.type == "human")
+                observed = [m for m in messages if isinstance(m, ToolMessage)]
+                if request == "检查 B7":
+                    if not observed:
+                        name, args = "trace_lineage", self.arguments
+                    elif len(observed) == 1:
+                        name, args = "check_layers", {"trace_id": "E1", "checks": tasks}
+                    else:
+                        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=observed[-1].text))])
+                else:
+                    job = json.loads(request)
+                    node = job["node"]
+                    if not observed:
+                        inputs.append(job)
+                        snapshots.append(json.loads(path.read_text(encoding="utf8")))
+                        started.append((node, list(finished)))
+                        if len(started) == 2:
+                            ready.set()
+                        await asyncio.wait_for(ready.wait(), timeout=3)
+                        if node == "table:mysql.orders":
+                            await asyncio.wait_for(next_started.wait(), timeout=2)
+                        if node == "trans:load":
+                            next_started.set()
+                        name, args = "evidence", {"operation": "missing", "parameters": {}}
+                    else:
+                        finished.append(node)
+                        msg = AIMessage(content=f"{node} 缺口 {json.loads(observed[-1].text)['id']}")
+                        return ChatResult(generations=[ChatGeneration(message=msg)])
+                msg = AIMessage(content="", tool_calls=[dict(name=name, args=args, id=name)])
+                return ChatResult(generations=[ChatGeneration(message=msg)])
+
+        model = LayerModel(arguments={"node": "entity:orders", "direction": "down", "depth": 12})
+        async def investigate_case(question, record, **options):
+            return await investigate(question, record, model, **options)
+
+        case = {"question": "检查 B7", "evidence": {}}
+        with patch("rca.etl.__main__.investigate", new=investigate_case):
+            await work(self.graph.parent, case, display=output.append)
+        items = list(case["evidence"].values())
+        report = case["report"]
+        self.assertIn("第 1 层", output[0])
+        self.assertIn("language:orders_zh", output[0])
+        self.assertIn("正在核查第 1 层", output[1])
+        self.assertEqual(snapshots[0]["lineage"]["E1"]["layers"][2], ["trans:load", "model:dws/summary"])
+        self.assertEqual(len(started), 3, report)
+        self.assertCountEqual(started[:2], [("job:load", []), ("table:mysql.orders", [])])
+        self.assertEqual(started[2], ("trans:load", ["job:load"]))
+        self.assertCountEqual(finished, tasks)
+        self.assertEqual([r["node"] for r in inputs[2]["previous"]], ["job:load"])
+        self.assertCountEqual(snapshots[2]["progress"]["running"], ["trans:load", "table:mysql.orders"])
+        self.assertEqual(case["progress"]["state"], "collected")
+        self.assertCountEqual(case["progress"]["completed"], tasks)
+        self.assertIn("第 1 层", report)
+        self.assertEqual(items[0]["source"], "trace_lineage")
+        self.assertEqual({item["node"]: item["layer"] for item in items[1:]},
+                         {"job:load": 1, "trans:load": 2, "table:mysql.orders": 1})
+
     async def test_saved_case_only_reports_observed_lineage_without_runtime_evidence(self):
-        async def investigate_case(question, record):
+        async def investigate_case(question, record, **options):
             model = InvestigationModel(arguments={"node": "orders-report", "depth": 1})
             report = await investigate(question, record, model)
             return report + "\n已确认该批次作业失败"
@@ -196,6 +286,23 @@ class LineageInvestigationTest(unittest.IsolatedAsyncioTestCase):
                         self.assertIn("运行时根因证据不足", case["report"])
                     else:
                         self.assertIn("ETL_LINEAGE_GRAPH", case["report"])
+
+    async def test_direct_query_after_trace_is_redirected_to_dispatch(self):
+        from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+
+        class ScriptedModel(GenericFakeChatModel):
+            def bind_tools(self, tools, **kwargs):
+                return self
+
+        calls = [("trace_lineage", {"node": "orders-report", "depth": 1}),
+                 ("evidence", {"operation": "summary_batch", "parameters": {"batch": "B7"}}),
+                 ("platform_query", {"document": "{orders}", "variables": {}})]
+        steps = [AIMessage(content="", tool_calls=[dict(name=n, args=a, id=n)]) for n, a in calls]
+        steps[0].tool_calls.append(dict(name="evidence", args=calls[1][1], id="early", type="tool_call"))
+        items = []
+        await investigate("检查 B7", lambda item: items.append(item) or f"E{len(items)}",
+                          ScriptedModel(messages=iter([*steps, "E1"])))
+        self.assertEqual([i["source"] for i in items], ["trace_lineage"])
 
     async def test_report_to_source_and_batch_evidence(self):
         class Handler(BaseHTTPRequestHandler):
@@ -262,7 +369,7 @@ class LineageInvestigationTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("--reads-->", report)
 
     async def test_saved_case_groups_parallel_edges_and_retains_their_evidence(self):
-        async def investigate_case(question, record):
+        async def investigate_case(question, record, **options):
             model = InvestigationModel(arguments={"node": "table:dw.balance"})
             return await investigate(question, record, model)
 

@@ -97,3 +97,39 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
                 new=AsyncMock(return_value="已确认原因，见 E9")):
             await work(Path(tmp), case)
         self.assertIn("证据不足", case["report"])
+
+    async def test_only_registered_complete_comparison_can_close_branch(self):
+        from unittest.mock import AsyncMock
+        from rca.etl import server
+
+        scope = dict(batch="B7", comparison="keys", node="orders")
+        spec = dict(source="graphql", parameters=list(scope), statement="query Compare { check { node } }")
+        row = dict(**scope, complete=True, mismatch_count=0)
+        with patch.object(server, "operations", return_value={"compare": spec}), \
+                patch.object(server, "graphql", new_callable=AsyncMock) as backend:
+            backend.return_value = {"data": {"check": row}}
+            self.assertNotIn("branch_match", await evidence("compare", scope))
+            spec["branch_check"] = True
+            self.assertEqual((await evidence("compare", scope))["branch_match"], scope)
+            for change in ({"batch": "B8"}, {"comparison": "amount"}, {"complete": False},
+                           {"mismatch_count": 1}, {"mismatch_count": False}, {"node": "other"}):
+                backend.return_value = {"data": {"check": {**row, **change}}}
+                self.assertNotIn("branch_match", await evidence("compare", scope))
+
+    async def test_final_report_preserves_skips_and_blocks_across_plans(self):
+        import tempfile
+        from rca.etl.__main__ import work
+
+        async def investigation(question, record, *, progress):
+            ref = record({"source": "evidence", "result": {"rows": [{"mismatch_count": 0}]}})
+            for row in ({"node": "private", "skipped_by": [ref]}, {"node": "steps", "blocked_by": ["run"]}):
+                progress({"trace_id": "T", "started": None, "state": "collected", "results": [row]})
+            return f"仅订单分支核对完成 {ref}"
+
+        case = {"question": "查数", "evidence": {}}
+        with tempfile.TemporaryDirectory() as tmp, patch("rca.etl.__main__.investigate", new=investigation):
+            await work(Path(tmp), case)
+        self.assertIn("跳过 private", case["report"])
+        self.assertIn("依据 E1", case["report"])
+        self.assertIn("阻塞 steps", case["report"])
+        self.assertIn("run", case["report"])
