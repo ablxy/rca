@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from .agent import investigate
+from .agent import CHAT_FIELDS, investigate
 from .layers import layers
 
 
@@ -69,12 +69,14 @@ def preview(key, trace):
     return "\n".join(lines)
 
 
-async def work(folder, case, *, display=None):
+async def work(folder, case, *, display=None, history=None):
     evidence = case["evidence"]
 
     def record(item):
         key = f"E{len(evidence) + 1}"
         evidence[key] = item
+        if display and history is not None:
+            display(f"{key} · {item['source']} 已返回")
         result = item["result"]
         if item["source"] == "trace_lineage" and result.get("status") == "ok":
             direction = "下游" if item["parameters"].get("direction") == "down" else "上游"
@@ -100,18 +102,27 @@ async def work(folder, case, *, display=None):
     save(folder / "case.json", case)
     try:
         async with asyncio.timeout(300):
-            report = await investigate(case["question"], record, progress=progress)
+            options = {} if history is None else {"history": history}
+            report = await investigate(case["question"], record, progress=progress, **options)
         cited = set(re.findall(r"(?<![A-Za-z0-9])E[0-9]+(?![A-Za-z0-9])", report))
         observed = {k for k, v in evidence.items()
                     if v["source"] in {"evidence", "platform_query"} and "gap" not in v["result"]}
-        if cited - evidence.keys() or not cited.intersection(observed):
+        if history is not None and (prompt := clarification(report)):
+            case["state"] = "waiting_for_input"
+            report = prompt
+            for key, item in evidence.items():
+                if item["source"] == "trace_lineage" and item["result"].get("status") == "ambiguous":
+                    report = lineage_summary(key, item) + "\n" + report
+        elif cited - evidence.keys() or not cited.intersection(observed):
             traces = [lineage_summary(k, v) for k, v in evidence.items()
                       if v["source"] == "trace_lineage" and (k in cited or not cited)]
             if traces and not cited - evidence.keys():
                 report = "运行时根因证据不足。静态血缘观测如下。\n\n" + "\n\n".join(traces)
             else:
                 report = "证据不足。未取得可引用的业务观测或报告引用无效。请根据取证记录核实原批次、查询口径及缺失来源。"
-        case.update(state="finished", report=report)
+        if case["state"] == "investigating":
+            case["state"] = "finished"
+        case["report"] = report
     except TimeoutError:
         case.update(state="timed_out", report="调查预算已耗尽。已取得的证据见 evidence，根因尚未核实。")
     except Exception as exc:
@@ -140,9 +151,58 @@ async def work(folder, case, *, display=None):
     save(folder / "case.json", case)
 
 
+def new_case(root, question):
+    folder = root / str(uuid4())
+    folder.mkdir(parents=True, mode=0o700)
+    case = {"id": folder.name, "state": "queued", "question": question, "evidence": {}}
+    save(folder / "case.json", case)
+    return folder, case
+
+
+def clarification(report):
+    # Only render known fields so a question cannot bypass the evidence checks.
+    prefix, sep, body = report.strip().rstrip("。").partition("：")
+    fields = [field.strip() for field in body.split("、")]
+    if prefix == "请补充" and sep and set(fields).issubset(CHAT_FIELDS):
+        return "请补充" + "、".join(fields) + "。"
+
+
+async def chat(root):
+    print("Deep Agent · 你想排查什么问题？输入 /new 开始新调查，/exit 退出。")
+    history = []
+    previous = None
+    while True:
+        try:
+            question = input("你 > ").strip()
+        except EOFError:
+            return
+        if question == "/exit":
+            return
+        if question == "/new":
+            history.clear()
+            previous = None
+            print("已开始新对话。")
+            continue
+        if not question:
+            continue
+        if not os.getenv("ETL_MODEL"):
+            print("请先设置 ETL_MODEL 和 OPENAI_API_KEY，再重新启动对话。")
+            return
+        folder, case = new_case(root, question)
+        if previous:
+            case["previous_case"] = previous
+        print(f"Deep Agent 正在调查 · {folder.name}", flush=True)
+        await work(folder, case, display=lambda text: print(text, flush=True), history=history)
+        print(f"Deep Agent > {case['report']}")
+        previous = folder.name
+        history.extend([{"role": "user", "content": question},
+                        {"role": "assistant", "content": case["report"]}])
+
+
 def main():
     parser = argparse.ArgumentParser(description="ETL 链路诊断")
-    commands = parser.add_subparsers(dest="action", required=True)
+    commands = parser.add_subparsers(dest="action")
+    commands.add_parser("chat", help="进入多轮对话（默认）")
     for command in ("run", "submit"):
         commands.add_parser(command).add_argument("question")
     for command in ("status", "_worker"):
@@ -154,11 +214,14 @@ def main():
         print(json.dumps(log_sources(args.file), ensure_ascii=False, indent=2))
         return
     root = Path(os.getenv("ETL_CASES", "~/.etl-rca")).expanduser().resolve()
+    if args.action in (None, "chat"):
+        try:
+            asyncio.run(chat(root))
+        except KeyboardInterrupt:
+            print()
+        return
     if args.action in {"run", "submit"}:
-        folder = root / str(uuid4())
-        folder.mkdir(parents=True, mode=0o700)
-        case = {"id": folder.name, "state": "queued", "question": args.question, "evidence": {}}
-        save(folder / "case.json", case)
+        folder, case = new_case(root, args.question)
         if args.action == "submit":
             with (folder / "worker.log").open("w") as log:
                 subprocess.Popen([sys.executable, "-m", "rca.etl", "_worker", folder.name],

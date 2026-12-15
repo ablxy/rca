@@ -10,6 +10,12 @@ cp rca/etl/operations.example.json /tmp/etl-operations.json
 export ETL_OPERATIONS=/tmp/etl-operations.json
 ```
 
+## 对话调查
+
+运行 `python -m rca.etl` 或 `python -m rca.etl chat`，输入问题后按回车启动 Deep Agent。终端显示本轮调查编号、工具返回、血缘和核查进度。收到追问后可直接补充批次或完整节点 ID，也可在报告后继续追问。
+
+每轮单独保存 `case.json`，通过 `previous_case` 关联上一轮。等待补充时状态为 `waiting_for_input`。模型会看到当前对话的历史问题和回复，每轮重新取证，E 编号仅在本轮有效。输入 `/new` 开始新对话，`/exit` 退出。退出后不自动恢复上下文，已有记录仍可通过 `status` 查看。
+
 ## 从报表追溯数据来源
 
 MCP 调用 `python -m lineage_tool trace --format json`，由 lineage-tool 统一解析名称、选择边和遍历图谱。

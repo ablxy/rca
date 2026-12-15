@@ -35,7 +35,18 @@ BFS 层号仅供展示，各分支按依赖独立推进。共享节点合并任�
 只有 schema 或 catalog 时不能判断业务原因。工具失败、截断、样本及当前状态都要说明限制。"""
 
 
-async def investigate(question, record, model=None, *, progress=None):
+CHAT_FIELDS = ("报表或表名", "作业名", "完整节点 ID", "异常现象", "业务日期", "时区",
+               "批次", "业务键", "比较口径", "运行 ID")
+CHAT_PROMPT = f"""
+你正在与值班人员对话。结合历史消息理解补充和更正，信息足够就直接调用工具调查。
+历史报告只提供上下文，E 编号仅限各自轮次，当前结论必须重新取证并引用本轮编号。
+若缺少必要信息且工具无法定位，单独回复“请补充：”加缺少的字段，以顿号分隔。
+字段只能从以下列表选择：{"、".join(CHAT_FIELDS)}。
+例如“请补充：业务日期、批次”。名称歧义时只回复“请补充：完整节点 ID”，界面自动展示候选列表。
+"""
+
+
+async def investigate(question, record, model=None, *, progress=None, history=None):
     from deepagents import create_deep_agent
     from deepagents.backends import StateBackend
     from langchain.agents.middleware import wrap_tool_call
@@ -49,10 +60,17 @@ async def investigate(question, record, model=None, *, progress=None):
     config = {k: v for k, v in os.environ.items()
               if k.startswith(("ETL_GRAPHQL_", "ETL_MYSQL_"))
               or k in ("ETL_LINEAGE_GRAPH", "ETL_LINEAGE_PYTHON", "ETL_OPERATIONS", "PYTHONPATH")}
+    if history is not None:
+        config["FASTMCP_LOG_LEVEL"] = "WARNING"
     params = StdioServerParameters(command=sys.executable, args=["-m", "rca.etl.server"],
                                    env=config, cwd=Path(__file__).resolve().parents[2])
     async with stdio_client(params) as streams, ClientSession(*streams) as session:
         await session.initialize()
+
+        messages = [*(history or []), {"role": "user", "content": question}]
+        scope_question = question
+        if history:
+            scope_question = "\n".join(m["content"] for m in messages if m["role"] == "user")
 
         traces = {}
         dispatch = asyncio.Lock()
@@ -119,13 +137,14 @@ async def investigate(question, record, model=None, *, progress=None):
                 return {"gap": "Supply an existing successful trace ID"}
             async with dispatch:
                 result, direction = traces[trace_id]
-                return await run_checks(model, runtime_tools, question, trace_id, result, checks, progress,
+                return await run_checks(model, runtime_tools, scope_question, trace_id, result, checks, progress,
                                         direction=direction, batch=batch, comparison=comparison, requires=requires)
 
         exposed = runtime_tools() + [adapt(tool) for tool in specs if tool.name == "trace_lineage"]
         exposed.append(StructuredTool.from_function(coroutine=check_layers))
         agent = create_deep_agent(model=model, tools=exposed, backend=StateBackend(),
-                                  system_prompt=PROMPT, middleware=[trace_first])
-        result = await agent.ainvoke({"messages": [{"role": "user", "content": question}]},
+                                  system_prompt=PROMPT + (CHAT_PROMPT if history is not None else ""),
+                                  middleware=[trace_first])
+        result = await agent.ainvoke({"messages": messages},
                                      {"recursion_limit": 60})
         return result["messages"][-1].text

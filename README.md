@@ -29,6 +29,21 @@ uv run --locked python -m unittest discover -s tests -q
 业务查询需将[示例文件](rca/etl/operations.example.json)复制到仓库外，按实际字段、权限和业务粒度修改，再将 `ETL_OPERATIONS` 设为副本的绝对路径。具体变量和 Kettle 日志定位方法见[接入说明](rca/etl/README.md)。
 
 ```bash
+# 进入对话
+uv run --locked python -m rca.etl
+```
+
+直接描述异常，Deep Agent 会开始调查并显示取证进度。缺少关键信息时，在下一行补充即可。例如：
+
+```text
+你 > 订单日报少了很多订单，帮我查一下。
+Deep Agent > 请补充业务日期、批次。
+你 > 12 月 14 日，B7 批次，按上海时间核对去重订单数。
+```
+
+用 `/new` 清空当前对话上下文，`/exit` 退出。也可继续使用单次命令。
+
+```bash
 # 前台追溯
 uv run --locked python -m rca.etl run '从 orders 向上追溯四层，列出写入作业和来源表'
 

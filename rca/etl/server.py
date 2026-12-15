@@ -14,7 +14,7 @@ from mcp.server.fastmcp import FastMCP
 from .limits import MAX_BYTES
 from .lineage import trace
 
-mcp = FastMCP("etl-evidence")
+mcp = FastMCP("etl-evidence", log_level=os.getenv("FASTMCP_LOG_LEVEL", "INFO"))
 NAME = re.compile(r"[_A-Za-z][_0-9A-Za-z]*")
 TYPE = "kind name ofType { kind name ofType { kind name ofType { kind name } } }"
 
