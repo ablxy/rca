@@ -16,6 +16,8 @@ export ETL_OPERATIONS=/tmp/etl-operations.json
 
 每轮单独保存 `case.json`，通过 `previous_case` 关联上一轮。等待补充时状态为 `waiting_for_input`。模型会看到当前对话的历史问题和回复，每轮重新取证，E 编号仅在本轮有效。输入 `/new` 开始新对话，`/exit` 退出。退出后不自动恢复上下文，已有记录仍可通过 `status` 查看。
 
+`chat`、`run` 和后台调查默认将调用日志写入项目下的 `logs/etl/<调查编号>/agent.jsonl`。对话开始时终端会显示日志路径，调查期间可用 `tail -f` 跟踪它。日志记录模型与工具的调用、耗时、错误类型以及落盘的证据编号。日志不含密钥、原始提示词、工具入参或业务结果。取证入参、结果和报告仍在同目录的 `case.json`。
+
 ## 从报表追溯数据来源
 
 MCP 调用 `python -m lineage_tool trace --format json`，由 lineage-tool 统一解析名称、选择边和遍历图谱。
@@ -105,4 +107,4 @@ python -m rca.etl submit '查 B7 的实付金额差异，区分原始运行和�
 python -m rca.etl status <submit返回的UUID>
 ```
 
-submit 启动本机后台进程。status 返回阶段、每次取证的时间、参数、结果和报告。记录默认保存在 ~/.etl-rca，可用 ETL_CASES 改目录。诊断预算为 300 秒；超时会保留已落盘的证据。后台模式适合同一台持续运行的主机，主机重启后不会自动恢复 worker。报告中的 E 编号对应本次调查的证据。技术失败、证据缺失和作业失败需要分别解读。
+submit 启动本机后台进程。status 返回阶段、每次取证的时间、参数、结果和报告。记录默认保存在项目下的 `logs/etl`，可用 `ETL_CASES` 改目录。未设置 `ETL_CASES` 时，`status` 也能读取原先保存在 `~/.etl-rca` 的记录。诊断预算为 300 秒；超时会保留已落盘的证据。后台模式适合同一台持续运行的主机，主机重启后不会自动恢复 worker。报告中的 E 编号对应本次调查的证据。技术失败、证据缺失和作业失败需要分别解读。

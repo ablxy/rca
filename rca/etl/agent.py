@@ -5,6 +5,7 @@ import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -46,7 +47,7 @@ CHAT_PROMPT = f"""
 """
 
 
-async def investigate(question, record, model=None, *, progress=None, history=None):
+async def investigate(question, record, model=None, *, progress=None, history=None, log=None):
     from deepagents import create_deep_agent
     from deepagents.backends import StateBackend
     from langchain.agents.middleware import wrap_tool_call
@@ -55,7 +56,12 @@ async def investigate(question, record, model=None, *, progress=None, history=No
     from langchain_openai import ChatOpenAI
 
     if model is None:
-        model = ChatOpenAI(model=os.environ["ETL_MODEL"], timeout=45, max_retries=1)
+        base_url = os.getenv("OPENAI_API_BASE") or os.getenv("OPENAI_BASE_URL") or ""
+        options = {}
+        if urlsplit(base_url).hostname == "api.deepseek.com":
+            # ChatOpenAI does not retain reasoning_content across tool calls.
+            options["extra_body"] = {"thinking": {"type": "disabled"}}
+        model = ChatOpenAI(model=os.environ["ETL_MODEL"], timeout=45, max_retries=1, **options)
     # Do not forward the model provider's credentials to the evidence service.
     config = {k: v for k, v in os.environ.items()
               if k.startswith(("ETL_GRAPHQL_", "ETL_MYSQL_"))
@@ -64,8 +70,12 @@ async def investigate(question, record, model=None, *, progress=None, history=No
         config["FASTMCP_LOG_LEVEL"] = "WARNING"
     params = StdioServerParameters(command=sys.executable, args=["-m", "rca.etl.server"],
                                    env=config, cwd=Path(__file__).resolve().parents[2])
+    if log:
+        log.write("mcp.connect.start")
     async with stdio_client(params) as streams, ClientSession(*streams) as session:
         await session.initialize()
+        if log:
+            log.write("mcp.connect.end")
 
         messages = [*(history or []), {"role": "user", "content": question}]
         scope_question = question
@@ -85,12 +95,16 @@ async def investigate(question, record, model=None, *, progress=None, history=No
             if call["name"] in business | {"task", "check_layers"}:
                 turn = next(m for m in reversed(request.state["messages"]) if m.type == "ai")
                 if any(t["name"] == "trace_lineage" for t in turn.tool_calls):
+                    if log:
+                        log.write("tool.skipped", name=call["name"], reason="trace_first")
                     return ToolMessage(content=redirect, tool_call_id=call["id"])
             return await handler(request)
 
         def adapt(spec, scope=None, observations=None):
             async def call(**arguments):
                 if not scope and traces and spec.name in business:
+                    if log:
+                        log.write("tool.skipped", name=spec.name, reason="use_check_layers")
                     return redirect
                 try:
                     async with asyncio.timeout(25):
@@ -106,7 +120,9 @@ async def investigate(question, record, model=None, *, progress=None, history=No
                             value = None
                         if not isinstance(value, dict):
                             value = {"gap": "Invalid MCP evidence result"}
-                except (TimeoutError, OSError):
+                except (TimeoutError, OSError) as exc:
+                    if log:
+                        log.write("mcp.call.error", name=spec.name, error_type=type(exc).__name__)
                     value = {"gap": "Evidence request timed out or disconnected"}
                 item = {"source": spec.name, "parameters": arguments, "result": value,
                         "at": datetime.now(timezone.utc).isoformat()}
@@ -145,6 +161,8 @@ async def investigate(question, record, model=None, *, progress=None, history=No
         agent = create_deep_agent(model=model, tools=exposed, backend=StateBackend(),
                                   system_prompt=PROMPT + (CHAT_PROMPT if history is not None else ""),
                                   middleware=[trace_first])
-        result = await agent.ainvoke({"messages": messages},
-                                     {"recursion_limit": 60})
+        options = {"recursion_limit": 60}
+        if log:
+            options["callbacks"] = [log]
+        result = await agent.ainvoke({"messages": messages}, options)
         return result["messages"][-1].text

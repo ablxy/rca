@@ -10,6 +10,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from .agent import CHAT_FIELDS, investigate
+from .call_log import CallLog, error_fields
 from .layers import layers
 
 
@@ -71,6 +72,7 @@ def preview(key, trace):
 
 async def work(folder, case, *, display=None, history=None):
     evidence = case["evidence"]
+    log = CallLog(folder / "agent.jsonl")
 
     def record(item):
         key = f"E{len(evidence) + 1}"
@@ -78,6 +80,8 @@ async def work(folder, case, *, display=None, history=None):
         if display and history is not None:
             display(f"{key} · {item['source']} 已返回")
         result = item["result"]
+        log.write("evidence.recorded", name=item["source"], evidence_id=key,
+                  has_gap="gap" in result)
         if item["source"] == "trace_lineage" and result.get("status") == "ok":
             direction = "下游" if item["parameters"].get("direction") == "down" else "上游"
             trace = dict(direction=direction, layers=layers(result), truncated=result["truncated"],
@@ -98,12 +102,13 @@ async def work(folder, case, *, display=None, history=None):
         if display and node:
             display(f"{snapshot['trace_id']} 正在核查第 {snapshot['running'][node]} 层　{node}")
 
+    log.write("case.start")
     case["state"] = "investigating"
     save(folder / "case.json", case)
     try:
         async with asyncio.timeout(300):
             options = {} if history is None else {"history": history}
-            report = await investigate(case["question"], record, progress=progress, **options)
+            report = await investigate(case["question"], record, progress=progress, log=log, **options)
         cited = set(re.findall(r"(?<![A-Za-z0-9])E[0-9]+(?![A-Za-z0-9])", report))
         observed = {k for k, v in evidence.items()
                     if v["source"] in {"evidence", "platform_query"} and "gap" not in v["result"]}
@@ -124,11 +129,17 @@ async def work(folder, case, *, display=None, history=None):
             case["state"] = "finished"
         case["report"] = report
     except TimeoutError:
+        log.write("case.timeout")
         case.update(state="timed_out", report="调查预算已耗尽。已取得的证据见 evidence，根因尚未核实。")
+    except asyncio.CancelledError:
+        case.update(state="interrupted", report="调查已中断。")
+        save(folder / "case.json", case)
+        log.write("case.end", state=case["state"])
+        raise
     except Exception as exc:
-        while isinstance(exc, BaseExceptionGroup):
-            exc = exc.exceptions[0]
-        case.update(state="error", report=f"取证或模型调用失败 ({type(exc).__name__})。请检查配置和服务连接。")
+        fields = error_fields(exc)
+        log.write("case.error", **fields)
+        case.update(state="error", report=f"取证或模型调用失败 ({fields['error_type']})。请检查配置和服务连接。")
     sections = [preview(key, trace) for key, trace in case.get("lineage", {}).items()]
     if "progress" in case:
         latest = case["progress"]
@@ -149,6 +160,7 @@ async def work(folder, case, *, display=None, history=None):
                 sections.append(f"{plan['trace_id']} 第 {index} 次调度\n" + "\n".join(notes))
     case["report"] = "\n\n".join([*sections, case["report"]])
     save(folder / "case.json", case)
+    log.write("case.end", state=case["state"])
 
 
 def new_case(root, question):
@@ -192,6 +204,7 @@ async def chat(root):
         if previous:
             case["previous_case"] = previous
         print(f"Deep Agent 正在调查 · {folder.name}", flush=True)
+        print(f"调用日志 · {folder / 'agent.jsonl'}", flush=True)
         await work(folder, case, display=lambda text: print(text, flush=True), history=history)
         print(f"Deep Agent > {case['report']}")
         previous = folder.name
@@ -213,7 +226,9 @@ def main():
         from .kettle import log_sources
         print(json.dumps(log_sources(args.file), ensure_ascii=False, indent=2))
         return
-    root = Path(os.getenv("ETL_CASES", "~/.etl-rca")).expanduser().resolve()
+    configured_root = os.getenv("ETL_CASES")
+    project_root = Path(__file__).resolve().parents[2]
+    root = Path(configured_root).expanduser().resolve() if configured_root else project_root / "logs" / "etl"
     if args.action in (None, "chat"):
         try:
             asyncio.run(chat(root))
@@ -230,6 +245,8 @@ def main():
             return
     else:
         folder = root / str(args.id)
+        if not configured_root and not (folder / "case.json").is_file():
+            folder = Path("~/.etl-rca").expanduser() / str(args.id)
         if not (folder / "case.json").is_file():
             parser.error("没有这个调查编号")
         case = json.loads((folder / "case.json").read_text(encoding="utf8"))
